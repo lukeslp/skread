@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build / data artifacts
+dist/
+*.tsbuildinfo
+data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+
+# Test/coverage
+coverage/
+.vitest/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Agent/tooling cruft
+.claude/
+CLAUDE.md
+*_STATUS.md
