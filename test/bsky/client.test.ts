@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mapPostView, searchTop, getTrendingTopics, gatherCandidates } from "../../src/bsky/client";
+import { mapPostView, searchTop, getTrendingTopics, gatherCandidates, getFeedPosts, gatherFromFeeds } from "../../src/bsky/client";
 
 const INDEXED = "2023-11-14T22:13:20.000Z";
 const INDEXED_MS = Date.parse(INDEXED);
@@ -77,6 +77,28 @@ describe("getTrendingTopics", () => {
       jsonResponse({ topics: [{ topic: "Caturday" }, { topic: "Election" }], suggested: [{ topic: "Ignored" }] }),
     );
     expect(await getTrendingTopics(fetchFn)).toEqual(["Caturday", "Election"]);
+  });
+});
+
+describe("getFeedPosts", () => {
+  it("maps hydrated feed items (item.post) to candidates", async () => {
+    const fetchFn = vi.fn(async (_url: string) =>
+      jsonResponse({ feed: [{ post: postView() }, { post: postView({ uri: "at://x/p2" }), reason: { $type: "...#skeletonReasonRepost" } }] }),
+    );
+    const out = await getFeedPosts("at://feed/whats-hot", 50, fetchFn);
+    expect(out.map((c) => c.uri)).toEqual(["at://did:plc:author/app.bsky.feed.post/p1", "at://x/p2"]);
+    expect(String(fetchFn.mock.calls[0]![0])).toContain("/xrpc/app.bsky.feed.getFeed");
+  });
+});
+
+describe("gatherFromFeeds", () => {
+  it("unions multiple feeds and dedups by uri", async () => {
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url.includes("feed=at%3A%2F%2Ffeed1")) return jsonResponse({ feed: [{ post: postView({ uri: "at://shared" }) }, { post: postView({ uri: "at://only1" }) }] });
+      return jsonResponse({ feed: [{ post: postView({ uri: "at://shared" }) }, { post: postView({ uri: "at://only2" }) }] });
+    });
+    const out = await gatherFromFeeds(["at://feed1", "at://feed2"], 100, fetchFn);
+    expect(out.map((c) => c.uri).sort()).toEqual(["at://only1", "at://only2", "at://shared"]);
   });
 });
 

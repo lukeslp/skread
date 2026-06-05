@@ -80,6 +80,41 @@ export async function getTrendingTopics(fetchFn: FetchFn = defaultFetch): Promis
   return topics.map((t: any) => t?.topic).filter((t: unknown): t is string => typeof t === "string" && t.length > 0);
 }
 
+/**
+ * Broad public feeds used as the v1 candidate source. getFeed is public (no
+ * auth), and each item arrives already hydrated with engagement counts and
+ * labels — so skread re-ranks these by its own window/decay rather than
+ * counting the firehose. "Sitewide" here means the union of these feeds; add
+ * more for breadth. (searchPosts would be truly sitewide but requires auth.)
+ */
+export const DEFAULT_FEEDS: readonly string[] = [
+  "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot", // Discover / What's Hot
+  "at://did:plc:tenurhgjptubkk5zf5qhi3og/app.bsky.feed.generator/catch-up", // Catch Up (top of last 24h)
+];
+
+/** Pull one public feed and map its hydrated items to candidates. */
+export async function getFeedPosts(feedUri: string, limit: number, fetchFn: FetchFn = defaultFetch): Promise<CandidatePost[]> {
+  const qs = new URLSearchParams({ feed: feedUri, limit: String(Math.min(Math.max(limit, 1), 100)) });
+  const body = await getJson(`${APPVIEW}/xrpc/app.bsky.feed.getFeed?${qs}`, fetchFn);
+  const feed: unknown = body?.feed;
+  if (!Array.isArray(feed)) return [];
+  return feed.map((item: any) => mapPostView(item?.post)).filter((c): c is CandidatePost => c !== null);
+}
+
+/** Union of several public feeds, deduped by post uri. The no-auth v1 gatherer. */
+export async function gatherFromFeeds(
+  feedUris: readonly string[],
+  perFeedLimit: number,
+  fetchFn: FetchFn = defaultFetch,
+): Promise<CandidatePost[]> {
+  const byUri = new Map<string, CandidatePost>();
+  for (const feedUri of feedUris) {
+    const posts = await getFeedPosts(feedUri, perFeedLimit, fetchFn);
+    for (const c of posts) if (!byUri.has(c.uri)) byUri.set(c.uri, c);
+  }
+  return [...byUri.values()];
+}
+
 export interface GatherOptions {
   /** How many trending topics to seed searches with. */
   topicLimit: number;
