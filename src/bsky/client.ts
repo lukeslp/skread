@@ -9,7 +9,25 @@ import { WINDOW_MS, type Window } from "../ranker/types";
  * reply counts and moderation labels.
  */
 
-const APPVIEW = "https://public.api.bsky.app";
+// The canonical public AppView. Use api.bsky.app (not public.api.bsky.app):
+// the latter 403s app.bsky.feed.searchPosts, which is the window-scoped
+// candidate source. api.bsky.app serves getFeed/getPosts/searchPosts/trending
+// unauthenticated.
+const APPVIEW = "https://api.bsky.app";
+
+/**
+ * Evergreen high-frequency terms searched alongside trending topics. Ultra-common
+ * words match almost every English post, so a sort=top search over them
+ * approximates the network's actual top for the window. (English-skewed — a
+ * known v1 limitation.) Kept SHORT on purpose: api.bsky.app hard-403s after
+ * ~10 rapid searchPosts calls, so the per-refresh call budget is tiny.
+ */
+export const BROAD_TERMS: readonly string[] = ["the", "a"];
+
+/** Spacing between searchPosts calls to stay under api.bsky.app's burst limit. */
+export const SEARCH_THROTTLE_MS = 2500;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Injectable fetch so the network layer is unit-testable. */
 export type FetchFn = (url: string) => Promise<Response>;
@@ -120,6 +138,8 @@ export interface GatherOptions {
   topicLimit: number;
   /** searchPosts limit per topic (≤100). */
   perTopicLimit: number;
+  /** Delay between searchPosts calls (ms). Defaults to SEARCH_THROTTLE_MS; pass 0 in tests. */
+  throttleMs?: number;
 }
 
 /**
@@ -135,11 +155,16 @@ export async function gatherCandidates(
   now: () => number = Date.now,
 ): Promise<CandidatePost[]> {
   const sinceMs = now() - WINDOW_MS[window];
-  const topics = (await getTrendingTopics(fetchFn)).slice(0, opts.topicLimit);
+  // Trending topics for timeliness (only if requested — each costs a call against
+  // the tight rate budget) + broad terms for sitewide reach, deduped.
+  const topics = opts.topicLimit > 0 ? (await getTrendingTopics(fetchFn)).slice(0, opts.topicLimit) : [];
+  const seeds = [...new Set([...topics, ...BROAD_TERMS])];
 
+  const throttleMs = opts.throttleMs ?? SEARCH_THROTTLE_MS;
   const byUri = new Map<string, CandidatePost>();
-  for (const topic of topics) {
-    const found = await searchTop({ q: topic, sinceMs, limit: opts.perTopicLimit }, fetchFn);
+  for (const q of seeds) {
+    if (throttleMs > 0) await sleep(throttleMs); // api.bsky.app 403s on bursts
+    const found = await searchTop({ q, sinceMs, limit: opts.perTopicLimit }, fetchFn);
     for (const c of found) if (!byUri.has(c.uri)) byUri.set(c.uri, c);
   }
   return [...byUri.values()];

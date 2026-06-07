@@ -111,7 +111,7 @@ describe("gatherCandidates", () => {
       if (u.includes("q=B")) return jsonResponse({ posts: [postView({ uri: "at://shared" }), postView({ uri: "at://onlyB" })] });
       return jsonResponse({ posts: [] });
     });
-    const out = await gatherCandidates("day", { topicLimit: 5, perTopicLimit: 100 }, fetchFn, () => Date.parse(INDEXED));
+    const out = await gatherCandidates("day", { topicLimit: 5, perTopicLimit: 100, throttleMs: 0 }, fetchFn, () => Date.parse(INDEXED));
     const uris = out.map((c) => c.uri).sort();
     expect(uris).toEqual(["at://onlyA", "at://onlyB", "at://shared"]); // shared deduped
   });
