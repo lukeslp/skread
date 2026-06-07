@@ -14,7 +14,7 @@
 
 const HANDLE = process.env.BSKY_HANDLE;
 const PASSWORD = process.env.BSKY_PASSWORD;
-const SERVICE_DID = process.env.SKREAD_DID ?? "did:web:skymarshal.blue:skread";
+const SERVICE_DID = process.env.SKREAD_DID ?? "did:web:skread.skymarshal.blue";
 const ENTRYWAY = "https://bsky.social";
 
 if (!HANDLE || !PASSWORD) {
