@@ -1,0 +1,132 @@
+import WebSocket from "ws";
+import { translate } from "../jetstream/translate";
+import type { RankerEvent } from "../ranker/events";
+
+/**
+ * Jetstream WebSocket subscriber: streams post/like/repost commits, translates
+ * each to ranker events, and hands them to a sink (the tracker). Resilience
+ * mirrors the proven firehose service: a fixed reconnect delay plus a watchdog
+ * that force-restarts on a silently-dead socket. No cursor — on reconnect we
+ * resume at the live head (brief gap, never a replay storm).
+ */
+
+const JETSTREAM_DEFAULT =
+  "wss://jetstream2.us-east.bsky.network/subscribe" +
+  "?wantedCollections=app.bsky.feed.post" +
+  "&wantedCollections=app.bsky.feed.like" +
+  "&wantedCollections=app.bsky.feed.repost";
+
+const RECONNECT_DELAY_MS = 5_000;
+const WATCHDOG_INTERVAL_MS = 30_000;
+
+export interface SubscriberOptions {
+  url?: string;
+  /** Called for every translated event. */
+  onEvent: (event: RankerEvent) => void;
+}
+
+export class JetstreamSubscriber {
+  private ws: WebSocket | null = null;
+  private running = false;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
+  private readonly url: string;
+  private readonly onEvent: (event: RankerEvent) => void;
+
+  /** Observability. */
+  events = 0;
+  messages = 0;
+  lastMessageMs = 0;
+  connects = 0;
+
+  constructor(opts: SubscriberOptions) {
+    this.url = opts.url ?? JETSTREAM_DEFAULT;
+    this.onEvent = opts.onEvent;
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.connect();
+    if (!this.watchdogTimer) this.watchdogTimer = setInterval(() => this.watchdog(), WATCHDOG_INTERVAL_MS);
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.reconnectTimer = null;
+    this.watchdogTimer = null;
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        /* already closing */
+      }
+      this.ws = null;
+    }
+  }
+
+  private connect(): void {
+    if (!this.running) return;
+    try {
+      const ws = new WebSocket(this.url);
+      this.ws = ws;
+      ws.on("open", () => {
+        this.connects++;
+        console.log(`[jetstream] connected (#${this.connects})`);
+      });
+      ws.on("message", (data: WebSocket.RawData) => this.handleMessage(data));
+      ws.on("error", (err: Error) => console.error("[jetstream] error:", err.message));
+      ws.on("close", () => {
+        this.ws = null;
+        this.scheduleReconnect();
+      });
+    } catch (err) {
+      console.error("[jetstream] connect threw:", err);
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.running || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, RECONNECT_DELAY_MS);
+  }
+
+  private handleMessage(data: WebSocket.RawData): void {
+    this.messages++;
+    this.lastMessageMs = Date.now();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data.toString());
+    } catch {
+      return; // malformed frame — skip
+    }
+    const events = translate(parsed);
+    for (const e of events) {
+      this.events++;
+      this.onEvent(e);
+    }
+  }
+
+  /** Catch a socket that died without firing 'close' — force a clean restart. */
+  private watchdog(): void {
+    if (!this.running) return;
+    const open = !!this.ws && this.ws.readyState === WebSocket.OPEN;
+    const reconnecting = !!this.reconnectTimer;
+    if (open || reconnecting) return;
+    console.warn("[jetstream] watchdog: socket not open and no reconnect pending — restarting");
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        /* ignore */
+      }
+      this.ws = null;
+    }
+    this.connect();
+  }
+}

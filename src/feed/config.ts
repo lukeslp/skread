@@ -54,3 +54,26 @@ export const TOP_K = 100;
 export const PER_FEED_LIMIT = 100;
 /** Refresh cadence (ms). getFeed is cheap, but 5 min is plenty fresh for a window feed. */
 export const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
+// ── Firehose engine ──────────────────────────────────────────────────────────
+// The accurate, rate-limit-free candidate source: a memory-bounded jetstream
+// engagement tracker. The throttled search path stays as a cold-start seed and a
+// fallback for windows the firehose hasn't filled yet.
+
+/** Master switch (set SKREAD_FIREHOSE=0 to run search-only). */
+export const FIREHOSE_ENABLED = (process.env.SKREAD_FIREHOSE ?? "1") !== "0";
+/** Persisted tracker state (relative to cwd; start.sh runs from the project root). */
+export const STATE_PATH = process.env.SKREAD_STATE_PATH ?? "data/firehose-state.json";
+/** Where periodic dataset snapshots are written (viz/ + hf/). */
+export const DATASET_DIR = process.env.SKREAD_DATASET_DIR ?? "data/dataset";
+/** Snapshot the tracker into the served cache this often. */
+export const SNAPSHOT_INTERVAL_MS = 30 * 1000;
+/** Persist tracker state to disk this often. */
+export const PERSIST_INTERVAL_MS = 60 * 1000;
+/** Garbage-collect the tracker (eviction) this often. */
+export const GC_INTERVAL_MS = 60 * 1000;
+/** Write a dataset export this often. */
+export const DATASET_INTERVAL_MS = 60 * 60 * 1000;
+/** A window needs at least this many engaged posts before the firehose overrides
+ *  the search seed for it (so cold windows keep showing the seed). */
+export const MIN_FIREHOSE_POSTS = 10;

@@ -6,23 +6,26 @@ them as AT-Protocol custom feeds you can pin in any Bluesky client.
 
 ## How it works
 
-skread does not run a firehose. It builds a candidate set from existing broad
-public feeds (the AppView's `getFeed` is public and returns posts already
-hydrated with engagement counts), then re-ranks that set with its own scoring:
+skread ranks by a **memory-bounded firehose engagement tracker** as the primary
+source, with a throttled search path as the cold-start seed and fallback.
+
+**Firehose (primary).** A jetstream subscriber streams `app.bsky.feed.post`/
+`like`/`repost` commits; the tracker counts likes and reposts per post and ranks
+each window by raw weighted engagement (`likes + 2·reposts`), highest first — a
+true "Top of <window>" board. It stays bounded by evicting un-promoted posts past
+a short probation, capping the promoted set, and garbage-collecting past the
+month window. State persists to disk so week/month feeds survive restarts. Posts
+are dated by jetstream's observed `time_us`, not the spoofable record `createdAt`.
+
+**Search (seed + fallback).** Before the stream warms — and for any window it
+hasn't filled yet — skread seeds from `searchPosts?sort=top&since=<window>`
+(window-scoped, on `api.bsky.app`; throttled because it hard-403s on bursts).
+
+The legacy time-decayed score (a "hot/rising" ranking) remains available:
 
 ```
 score = log10(1 + likes + 2·reposts) / (ageHours + 2)^gravity[window]
 ```
-
-- The **log scale** means the first handful of engagements matter far more than
-  the next thousand, so a late burst can't easily overpower an organically fast
-  post.
-- **Per-window gravity** decays steeply for the hour feed and gently for the
-  month feed, so each window surfaces genuinely different posts.
-- Posts are dated by the AppView's observed `indexedAt`, not the author-claimed
-  `createdAt`, which is spoofable.
-- A coarse server-side label gate drops the worst categories; per-viewer
-  moderation is applied by the consuming AppView when it hydrates the skeleton.
 
 The feed generator returns post URIs only — the consuming client hydrates them
 and applies that viewer's blocks, mutes, and labels.
@@ -31,13 +34,18 @@ and applies that viewer's blocks, mutes, and labels.
 
 | Path | What |
 |------|------|
+| `src/firehose/tracker.ts` | memory-bounded engagement tracker (counts, eviction, top-K, snapshot) |
+| `src/firehose/subscriber.ts` | jetstream WebSocket subscriber (reconnect + watchdog) |
+| `src/firehose/persistence.ts` | atomic save/load of tracker state |
+| `src/firehose/dataset.ts` | periodic engagement dataset export (viz + HuggingFace) |
 | `src/ranker/scoring.ts` | the pure scoring function |
-| `src/ranker/candidates.ts` | rank a hydrated candidate set for a window |
+| `src/ranker/candidates.ts` | rank a hydrated candidate set for a window (search path) |
+| `src/ranker/engine.ts` | precise unique-account counting engine (reference / golden-replay) |
+| `src/jetstream/translate.ts` | jetstream commit → normalized ranker event |
 | `src/bsky/client.ts` | read-only public AppView client (`getFeed`, `searchPosts`, trending) |
-| `src/feed/` | config, the ranked-cache, and the refresh loop |
+| `src/feed/` | config, the ranked-cache, and the search refresh loop |
 | `src/server.ts` | `getFeedSkeleton` / `describeFeedGenerator` / `did:web` / health |
-| `src/index.ts` | boot + periodic refresh |
-| `src/ranker/engine.ts`, `src/jetstream/` | firehose-counting path — the real-time / long-tail fallback, not wired into v1 |
+| `src/index.ts` | boot: server + firehose subscriber + snapshot/persist/gc/export loops |
 
 ## Develop
 
