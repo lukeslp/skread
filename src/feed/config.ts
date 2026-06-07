@@ -1,12 +1,23 @@
 import type { Window } from "../ranker/types";
 
 /**
- * Runtime config, env-overridable. The publisher DID is the did:web of the
- * host (skread.blue); it identifies the feed-generator service and namespaces
- * the published feed records.
+ * Runtime config, env-overridable. The service is hosted under a path on a
+ * shared host (skymarshal.blue/skread); Caddy strips the prefix before the
+ * request reaches us, so the app still serves from "/". The did:web encodes
+ * that path with ':' separators, and the AppView is told the full public URL.
+ *
+ *   host + prefix  ->  https://skymarshal.blue/skread   (serviceEndpoint)
+ *   did:web        ->  did:web:skymarshal.blue:skread   (publisher identity)
  */
-export const HOSTNAME = process.env.SKREAD_HOSTNAME ?? "skread.blue";
-export const SERVICE_DID = process.env.SKREAD_SERVICE_DID ?? `did:web:${HOSTNAME}`;
+export const HOSTNAME = process.env.SKREAD_HOSTNAME ?? "skymarshal.blue";
+/** Public path prefix. Caddy strips it; empty string ("") hosts at the host root. */
+export const PATH_PREFIX = process.env.SKREAD_PATH_PREFIX ?? "/skread";
+/** The base URL the AppView calls for getFeedSkeleton, including any path prefix. */
+export const SERVICE_ENDPOINT =
+  process.env.SKREAD_SERVICE_ENDPOINT ?? `https://${HOSTNAME}${PATH_PREFIX}`;
+/** Publisher DID. A path segment in a did:web is written with ':' not '/'. */
+export const SERVICE_DID =
+  process.env.SKREAD_SERVICE_DID ?? `did:web:${HOSTNAME}${PATH_PREFIX.replace(/\//g, ":")}`;
 export const PORT = Number(process.env.PORT ?? 5054);
 
 /** One feed record per window. The rkey is the public feed identifier. */

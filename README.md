@@ -57,10 +57,18 @@ PORT=5054 pnpm start
 
 ## Deploy (one-time)
 
-1. Serve the service at `https://skread.blue` (Caddy → port 5054); the
-   `/.well-known/did.json` route makes `did:web:skread.blue` resolve.
+skread is hosted under a path on a shared host: `https://skymarshal.blue/skread`.
+Caddy strips the `/skread` prefix, so the app still serves from `/`.
+
+1. Caddy: inside the `skymarshal.blue` block, `handle_path /skread/*` →
+   `reverse_proxy localhost:5054`. This makes
+   `https://skymarshal.blue/skread/.well-known/did.json` resolve, which is how
+   `did:web:skymarshal.blue:skread` is looked up.
 2. Publish the four feed records (`top-hour`/`top-day`/`top-week`/`top-month`)
-   to the creator account's repo so they appear and become pinnable. This is the
-   only step that needs a Bluesky session.
+   under `did:web:skymarshal.blue:skread` to the creator account's repo so they
+   appear and become pinnable. This is the only step that needs a Bluesky session.
+
+To host at a bare host instead (e.g. if `skread.blue` is ever acquired), set
+`SKREAD_HOSTNAME=skread.blue` and `SKREAD_PATH_PREFIX=` (empty).
 
 Author: Luke Steuber · MIT.

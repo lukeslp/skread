@@ -1,6 +1,6 @@
 import express, { type Express, type Request, type Response } from "express";
 import { RankCache } from "./feed/cache";
-import { windowForFeedUri, SERVICE_DID, HOSTNAME, WINDOW_FEEDS } from "./feed/config";
+import { windowForFeedUri, SERVICE_DID, SERVICE_ENDPOINT, WINDOW_FEEDS } from "./feed/config";
 import { WINDOWS } from "./ranker/types";
 
 /**
@@ -19,7 +19,7 @@ export function createServer(cache: RankCache, now: () => number = Date.now): Ex
     res.json({
       "@context": ["https://www.w3.org/ns/did/v1"],
       id: SERVICE_DID,
-      service: [{ id: "#bsky_fg", type: "BskyFeedGenerator", serviceEndpoint: `https://${HOSTNAME}` }],
+      service: [{ id: "#bsky_fg", type: "BskyFeedGenerator", serviceEndpoint: SERVICE_ENDPOINT }],
     });
   });
 
