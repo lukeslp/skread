@@ -15,11 +15,28 @@ export function createServer(cache: RankCache, now: () => number = Date.now): Ex
   app.disable("x-powered-by");
 
   // did:web document — identifies this service so the published feed records resolve.
-  app.get("/.well-known/did.json", (_req: Request, res: Response) => {
+  // A path-bearing did:web (did:web:host:skread) is fetched at `<path>/did.json`;
+  // a bare-host did:web (did:web:host) is fetched at `/.well-known/did.json`. Caddy
+  // strips the /skread prefix, so we serve both shapes from the app root and work
+  // either way.
+  const didDocument = {
+    "@context": ["https://www.w3.org/ns/did/v1"],
+    id: SERVICE_DID,
+    service: [{ id: "#bsky_fg", type: "BskyFeedGenerator", serviceEndpoint: SERVICE_ENDPOINT }],
+  };
+  const serveDidDoc = (_req: Request, res: Response) => res.json(didDocument);
+  app.get("/did.json", serveDidDoc);
+  app.get("/.well-known/did.json", serveDidDoc);
+
+  // Friendly root so the public URL isn't a bare "Cannot GET /". This is an API,
+  // not a web page; point humans at the feeds and machines at the endpoints.
+  app.get("/", (_req: Request, res: Response) => {
     res.json({
-      "@context": ["https://www.w3.org/ns/did/v1"],
-      id: SERVICE_DID,
-      service: [{ id: "#bsky_fg", type: "BskyFeedGenerator", serviceEndpoint: SERVICE_ENDPOINT }],
+      service: "skread",
+      description: "Sitewide top-posts feed generator for Bluesky.",
+      did: SERVICE_DID,
+      feeds: WINDOW_FEEDS.map((f) => ({ rkey: f.rkey, name: f.name })),
+      endpoints: ["/.well-known/did.json", "/xrpc/app.bsky.feed.describeFeedGenerator", "/health"],
     });
   });
 

@@ -1,17 +1,18 @@
 import type { Window } from "../ranker/types";
 
 /**
- * Runtime config, env-overridable. The service is hosted under a path on a
- * shared host (skymarshal.blue/skread); Caddy strips the prefix before the
- * request reaches us, so the app still serves from "/". The did:web encodes
- * that path with ':' separators, and the AppView is told the full public URL.
+ * Runtime config, env-overridable. The service is hosted on its own subdomain
+ * (skread.skymarshal.blue) at the host root. It MUST be a bare-host did:web:
+ * the atproto identity resolver throws UnsupportedDidWebPathError on any
+ * path-bearing did:web (did:web:host:path), so a "/skread" path can never
+ * resolve in the Bluesky AppView. The subdomain keeps a clean, resolvable id.
  *
- *   host + prefix  ->  https://skymarshal.blue/skread   (serviceEndpoint)
- *   did:web        ->  did:web:skymarshal.blue:skread   (publisher identity)
+ *   host + prefix  ->  https://skread.skymarshal.blue   (serviceEndpoint)
+ *   did:web        ->  did:web:skread.skymarshal.blue   (publisher identity)
  */
-export const HOSTNAME = process.env.SKREAD_HOSTNAME ?? "skymarshal.blue";
+export const HOSTNAME = process.env.SKREAD_HOSTNAME ?? "skread.skymarshal.blue";
 /** Public path prefix. Caddy strips it; empty string ("") hosts at the host root. */
-export const PATH_PREFIX = process.env.SKREAD_PATH_PREFIX ?? "/skread";
+export const PATH_PREFIX = process.env.SKREAD_PATH_PREFIX ?? "";
 /** The base URL the AppView calls for getFeedSkeleton, including any path prefix. */
 export const SERVICE_ENDPOINT =
   process.env.SKREAD_SERVICE_ENDPOINT ?? `https://${HOSTNAME}${PATH_PREFIX}`;
