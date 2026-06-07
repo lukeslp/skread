@@ -205,6 +205,16 @@ export class FirehoseTracker {
     return this.posts.size;
   }
 
+  /** Oldest tracked post time (ms), or null if empty. Used to gauge how far back
+   *  the stream's coverage reaches, so a window only serves once it's deep enough. */
+  oldestPostMs(): number | null {
+    let oldest: number | null = null;
+    for (const post of this.posts.values()) {
+      if (oldest === null || post.createdAtMs < oldest) oldest = post.createdAtMs;
+    }
+    return oldest;
+  }
+
   /** Serialize post counts only (indexes are rebuilt live; old-like deletes after
    *  a reload simply become no-ops). */
   serialize(nowMs: number): TrackerSnapshot {

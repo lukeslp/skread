@@ -6,11 +6,12 @@ import { FirehoseTracker } from "./firehose/tracker";
 import { JetstreamSubscriber } from "./firehose/subscriber";
 import { loadState, saveState } from "./firehose/persistence";
 import { exportDataset } from "./firehose/dataset";
-import { WINDOWS, type Window } from "./ranker/types";
+import { WINDOWS, WINDOW_MS, type Window } from "./ranker/types";
 import {
   PORT, REFRESH_INTERVAL_MS, SERVICE_DID,
   FIREHOSE_ENABLED, STATE_PATH, DATASET_DIR, TOP_K,
-  SNAPSHOT_INTERVAL_MS, PERSIST_INTERVAL_MS, GC_INTERVAL_MS, DATASET_INTERVAL_MS, MIN_FIREHOSE_POSTS,
+  SNAPSHOT_INTERVAL_MS, PERSIST_INTERVAL_MS, GC_INTERVAL_MS, DATASET_INTERVAL_MS,
+  MIN_FIREHOSE_POSTS, FIREHOSE_COVERAGE,
 } from "./feed/config";
 
 const cache = new RankCache();
@@ -42,8 +43,13 @@ async function searchRefresh() {
  */
 function snapshotToCache() {
   const now = Date.now();
+  const oldest = tracker.oldestPostMs();
   for (const window of WINDOWS) {
-    if (tracker.windowSize(window, now) < MIN_FIREHOSE_POSTS) continue; // leave the seed in place
+    if (tracker.windowSize(window, now) < MIN_FIREHOSE_POSTS) continue; // too few engaged posts
+    // Only take over once the stream covers enough of the window's span; until
+    // then the search seed (which genuinely spans it) keeps serving.
+    const coverageMs = oldest === null ? 0 : now - oldest;
+    if (coverageMs < WINDOW_MS[window] * FIREHOSE_COVERAGE) continue;
     cache.set(window, tracker.topK(window, TOP_K, now), now);
   }
 }

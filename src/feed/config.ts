@@ -77,3 +77,7 @@ export const DATASET_INTERVAL_MS = 60 * 60 * 1000;
 /** A window needs at least this many engaged posts before the firehose overrides
  *  the search seed for it (so cold windows keep showing the seed). */
 export const MIN_FIREHOSE_POSTS = 10;
+/** ...and the stream's coverage must reach back at least this fraction of the
+ *  window. Until then the search seed (which genuinely spans the window) serves,
+ *  so a freshly-started firehose never shows "last 10 min" as "top of week". */
+export const FIREHOSE_COVERAGE = 0.85;
