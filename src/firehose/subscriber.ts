@@ -18,6 +18,8 @@ const JETSTREAM_DEFAULT =
 
 const RECONNECT_DELAY_MS = 5_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
+/** Jetstream is constant-traffic; an OPEN socket silent this long is dead. */
+const STALL_THRESHOLD_MS = 60_000;
 
 export interface SubscriberOptions {
   url?: string;
@@ -74,6 +76,9 @@ export class JetstreamSubscriber {
       this.ws = ws;
       ws.on("open", () => {
         this.connects++;
+        // Start the silence clock from connection-open so a fresh socket isn't
+        // judged stalled by the previous connection's last frame time.
+        this.lastMessageMs = Date.now();
         console.log(`[jetstream] connected (#${this.connects})`);
       });
       ws.on("message", (data: WebSocket.RawData) => this.handleMessage(data));
@@ -112,13 +117,26 @@ export class JetstreamSubscriber {
     }
   }
 
-  /** Catch a socket that died without firing 'close' — force a clean restart. */
+  /** True when the socket claims OPEN but hasn't delivered a frame in too long.
+   *  Pure so the stall rule is unit-testable; jetstream never goes quiet. */
+  isStalled(nowMs: number): boolean {
+    const open = !!this.ws && this.ws.readyState === WebSocket.OPEN;
+    return open && this.lastMessageMs > 0 && nowMs - this.lastMessageMs > STALL_THRESHOLD_MS;
+  }
+
+  /** Catch a socket that died without firing 'close' — either not-open with no
+   *  reconnect pending, or OPEN-but-silent past the stall threshold. */
   private watchdog(): void {
     if (!this.running) return;
     const open = !!this.ws && this.ws.readyState === WebSocket.OPEN;
     const reconnecting = !!this.reconnectTimer;
-    if (open || reconnecting) return;
-    console.warn("[jetstream] watchdog: socket not open and no reconnect pending — restarting");
+    const stalled = this.isStalled(Date.now());
+    if ((open && !stalled) || reconnecting) return;
+    console.warn(
+      stalled
+        ? "[jetstream] watchdog: socket OPEN but silent past stall threshold — restarting"
+        : "[jetstream] watchdog: socket not open and no reconnect pending — restarting",
+    );
     if (this.ws) {
       try {
         this.ws.close();
