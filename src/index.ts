@@ -77,8 +77,9 @@ async function startFirehose() {
 
 async function main() {
   const app = createServer(cache);
-  app.listen(PORT, () => {
-    console.log(`[skread] feed generator on :${PORT} as ${SERVICE_DID}`);
+  const host = process.env.HOST || '127.0.0.1';
+  app.listen(PORT, host, () => {
+    console.log(`[skread] feed generator on ${host}:${PORT} as ${SERVICE_DID}`);
   });
 
   // Seed/fallback via search (also the only source if the firehose is disabled).
