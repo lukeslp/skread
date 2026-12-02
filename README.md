@@ -51,7 +51,7 @@ and applies that viewer's blocks, mutes, and labels.
 ## Develop
 
 Use Node.js 22 and pnpm 10, the versions configured in CI. Development and
-building require the dev dependencies, including TypeScript, tsx, and esbuild.
+building require the dev dependencies, including TypeScript and tsx.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -62,18 +62,20 @@ pnpm dev        # boots the server with live reload
 
 ## Run
 
-Build once, then start the compiled bundle in production:
+Build and start the compiled bundle in production:
 
 ```bash
-pnpm build
-NODE_ENV=production PORT=5054 pnpm start
+NODE_ENV=production PORT=5054 ./start.sh
 # GET /xrpc/app.bsky.feed.getFeedSkeleton?feed=at://<creator-did>/app.bsky.feed.generator/top-day
 ```
 
-`pnpm dev` runs TypeScript with live reload; `pnpm start` runs `dist/index.js`
-without rebuilding. Keep `node_modules` alongside the bundle because Express
-and ws remain external dependencies. A service manager can run `./start.sh`,
-which changes to the project directory, builds, and replaces itself with Node.
+`pnpm dev` runs TypeScript with live reload; `pnpm start` runs TypeScript once
+through tsx. A service manager can run `./start.sh`, which changes to the project
+directory, builds, and replaces itself with Node. The launcher currently finds
+esbuild through pnpm's transitive dependency layout. An explicit build command
+and direct esbuild declaration need a separate tooling review. Keep
+`node_modules` alongside the bundle because Express and ws remain external
+dependencies.
 A port conflict exits with `EADDRINUSE`; the service manager handles restarts
 without terminating the process already holding the port.
 
