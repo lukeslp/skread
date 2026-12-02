@@ -28,25 +28,25 @@ const FEEDS = [
     rkey: "top-hour",
     displayName: "Top Posts: Past Hour",
     description:
-      "The best posts on Bluesky from the past hour, ranked by engagement velocity on a log scale so a fast organic post beats a late pile-on. Refreshed every few minutes.",
+      "Posts on Bluesky from the past hour, ranked by likes + 2 times reposts, highest first, without time decay. Refreshed every few minutes.",
   },
   {
     rkey: "top-day",
     displayName: "Top Posts: Past Day",
     description:
-      "The best posts on Bluesky from the past day, ranked by likes and reposts with a gentle time decay. Refreshed every few minutes.",
+      "Posts on Bluesky from the past day, ranked by likes + 2 times reposts, highest first, without time decay. Refreshed every few minutes.",
   },
   {
     rkey: "top-week",
     displayName: "Top Posts: Past Week",
     description:
-      "The best posts on Bluesky from the past week, ranked by engagement with a slow decay so durable posts surface. Refreshed every few minutes.",
+      "Posts on Bluesky from the past week, ranked by likes + 2 times reposts, highest first, without time decay. Refreshed every few minutes.",
   },
   {
     rkey: "top-month",
     displayName: "Top Posts: Past Month",
     description:
-      "The best posts on Bluesky from the past month, ranked by engagement with the gentlest decay so the genuinely big posts stay up. Refreshed every few minutes.",
+      "Posts on Bluesky from the past month, ranked by likes + 2 times reposts, highest first, without time decay. Refreshed every few minutes.",
   },
 ];
 

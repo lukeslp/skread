@@ -1,4 +1,4 @@
-# esbuild (a vitest transitive dep) ships a postinstall that links its native
+# esbuild ships a postinstall that links its native
 # binary. pnpm 10+ ignores build scripts unless allowlisted here.
 onlyBuiltDependencies:
   - esbuild
