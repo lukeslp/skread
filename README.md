@@ -1,7 +1,7 @@
 # skread
 
-A sitewide top-posts feed generator for Bluesky. It ranks the best posts on the
-network over a selectable window — past hour, day, week, or month — and serves
+A sitewide top-posts feed generator for Bluesky. It ranks posts on the
+network over a selectable window (past hour, day, week, or month) and serves
 them as AT-Protocol custom feeds you can pin in any Bluesky client.
 
 ## How it works
@@ -11,23 +11,24 @@ source, with a throttled search path as the cold-start seed and fallback.
 
 **Firehose (primary).** A jetstream subscriber streams `app.bsky.feed.post`/
 `like`/`repost` commits; the tracker counts likes and reposts per post and ranks
-each window by raw weighted engagement (`likes + 2·reposts`), highest first — a
-true "Top of <window>" board. It stays bounded by evicting un-promoted posts past
+each window by raw weighted engagement (`likes + 2·reposts`), highest first,
+without time decay. It stays bounded by evicting un-promoted posts past
 a short probation, capping the promoted set, and garbage-collecting past the
 month window. State persists to disk so week/month feeds survive restarts. Posts
 are dated by jetstream's observed `time_us`, not the spoofable record `createdAt`.
 
-**Search (seed + fallback).** Before the stream warms — and for any window it
-hasn't filled yet — skread seeds from `searchPosts?sort=top&since=<window>`
+**Search (seed + fallback).** Before the stream warms, and for any window it
+hasn't filled yet, skread seeds from `searchPosts?sort=top&since=<window>`
 (window-scoped, on `api.bsky.app`; throttled because it hard-403s on bursts).
 
-The legacy time-decayed score (a "hot/rising" ranking) remains available:
+The legacy time-decayed score (a "hot/rising" ranking) remains available in
+the ranking library, but the running feed uses raw weighted engagement:
 
 ```
 score = log10(1 + likes + 2·reposts) / (ageHours + 2)^gravity[window]
 ```
 
-The feed generator returns post URIs only — the consuming client hydrates them
+The feed generator returns post URIs only; the consuming client hydrates them
 and applies that viewer's blocks, mutes, and labels.
 
 ## Layout
@@ -49,8 +50,11 @@ and applies that viewer's blocks, mutes, and labels.
 
 ## Develop
 
+Use Node.js 22 and pnpm 10, the versions configured in CI. Development and
+building require the dev dependencies, including TypeScript and tsx.
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm test       # vitest
 pnpm check      # tsc --noEmit
 pnpm dev        # boots the server with live reload
@@ -58,25 +62,85 @@ pnpm dev        # boots the server with live reload
 
 ## Run
 
+Build and start the compiled bundle in production:
+
 ```bash
-PORT=5054 pnpm start
-# GET /xrpc/app.bsky.feed.getFeedSkeleton?feed=at://<did>/app.bsky.feed.generator/top-day
+NODE_ENV=production PORT=5054 ./start.sh
+# GET /xrpc/app.bsky.feed.getFeedSkeleton?feed=at://<creator-did>/app.bsky.feed.generator/top-day
 ```
+
+`pnpm dev` runs TypeScript with live reload; `pnpm start` runs TypeScript once
+through tsx. A service manager can run `./start.sh`, which changes to the project
+directory, builds, and replaces itself with Node. The launcher currently finds
+esbuild through pnpm's transitive dependency layout. An explicit build command
+and direct esbuild declaration need a separate tooling review. Keep
+`node_modules` alongside the bundle because Express and ws remain external
+dependencies.
+A port conflict exits with `EADDRINUSE`; the service manager handles restarts
+without terminating the process already holding the port.
+
+Settings come from the process environment. The app does not load `.env` files.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `HOST` | `127.0.0.1` | Bind address; use a reverse proxy for public HTTPS access. |
+| `PORT` | `5054` | HTTP listen port. |
+| `SKREAD_HOSTNAME` | `skread.skymarshal.blue` | Public hostname used for the endpoint and DID defaults. |
+| `SKREAD_PATH_PREFIX` | empty | Leave empty for the supported bare-host setup. |
+| `SKREAD_SERVICE_ENDPOINT` | `https://<SKREAD_HOSTNAME>` | Override the public service URL. |
+| `SKREAD_SERVICE_DID` | `did:web:<SKREAD_HOSTNAME>` | Override the service identity; keep it a bare-host DID. |
+| `SKREAD_FIREHOSE` | `1` | Set to `0` for search-only operation. |
+| `SKREAD_STATE_PATH` | `data/firehose-state.json` | Tracker snapshot, relative to the working directory. |
+| `SKREAD_DATASET_DIR` | `data/dataset` | Hourly dataset exports, relative to the working directory. |
+
+Keep the state and dataset directories writable and persistent across restarts.
 
 ## Deploy (one-time)
 
-skread is hosted under a path on a shared host: `https://skymarshal.blue/skread`.
-Caddy strips the `/skread` prefix, so the app still serves from `/`.
+The configured public endpoint is `https://skread.skymarshal.blue`, with
+`did:web:skread.skymarshal.blue` as the service identity. The Bluesky identity
+resolver does not support a path-bearing DID such as `did:web:host:skread`.
+Use a dedicated hostname at its root and leave `SKREAD_PATH_PREFIX` empty.
 
-1. Caddy: inside the `skymarshal.blue` block, `handle_path /skread/*` →
-   `reverse_proxy localhost:5054`. This makes
-   `https://skymarshal.blue/skread/.well-known/did.json` resolve, which is how
-   `did:web:skymarshal.blue:skread` is looked up.
-2. Publish the four feed records (`top-hour`/`top-day`/`top-week`/`top-month`)
-   under `did:web:skymarshal.blue:skread` to the creator account's repo so they
-   appear and become pinnable. This is the only step that needs a Bluesky session.
+1. Point the hostname at the server and configure HTTPS. For Caddy, proxy the
+   host root without stripping a path prefix:
 
-To host at a bare host instead (e.g. if `skread.blue` is ever acquired), set
-`SKREAD_HOSTNAME=skread.blue` and `SKREAD_PATH_PREFIX=` (empty).
+   ```caddyfile
+   skread.skymarshal.blue {
+       reverse_proxy 127.0.0.1:5054
+   }
+   ```
 
-Author: Luke Steuber · MIT.
+2. Start the service and check `/.well-known/did.json`,
+   `/xrpc/app.bsky.feed.describeFeedGenerator`, and `/health` on the public host.
+   The DID document must identify the same bare-host DID and HTTPS endpoint.
+3. Set `BSKY_HANDLE` and `BSKY_PASSWORD` in the environment for the creator
+   account, then publish the four feed records:
+
+   ```bash
+   SKREAD_DID=did:web:skread.skymarshal.blue node scripts/publish-feeds.mjs
+   ```
+
+   The script logs in and creates or updates `top-hour`, `top-day`, `top-week`,
+   and `top-month` in that account's repository. Their `did` field points to the
+   service DID. Feed URIs use the creator account's DID:
+   `at://<creator-did>/app.bsky.feed.generator/top-day`.
+   Rerun the script to update published names and descriptions.
+
+For another hostname, set `SKREAD_HOSTNAME` on the running service and use the
+matching `SKREAD_DID` when publishing. The publication script uses `SKREAD_DID`,
+not `SKREAD_SERVICE_DID`. Only publication needs account credentials; the
+running feed reads public AppView and Jetstream data.
+
+## Current limits
+
+The tracker is memory-bounded and retains only a subset of posts. Each feed
+keeps up to 100 posts. Search is a throttled fallback and can return incomplete
+results. A firehose window takes over only after at least 10 engaged posts and
+85% coverage of that window, so week and month feeds need sustained uptime or
+restored state. Jetstream reconnects at the live head without replaying gaps.
+Health reports cache freshness, not complete network coverage.
+
+## License
+
+[MIT](LICENSE).
