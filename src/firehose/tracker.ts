@@ -2,6 +2,7 @@ import type { RankerEvent } from "../ranker/events";
 import type { RankedCandidate } from "../ranker/candidates";
 import { REPOST_WEIGHT } from "../ranker/scoring";
 import { WINDOW_MS, type Window } from "../ranker/types";
+import { StreamCoverage } from "./coverage";
 
 /**
  * Memory-bounded engagement tracker fed by the live jetstream. Unlike the
@@ -14,14 +15,13 @@ import { WINDOW_MS, type Window } from "../ranker/types";
  *    `promoteThreshold` engagements it is evicted (most posts never go viral).
  *  - promotion: a post that crosses the threshold is retained up to the longest
  *    window (month) so week/month feeds are accurate.
- *  - cap: if the promoted set exceeds `maxPosts`, the lowest-engagement posts are
- *    evicted first.
+ *  - cap: retain up to `maxPosts` promoted posts by engagement and independently
+ *    up to `maxPosts` probationary posts by recency.
  *
  * Tradeoff vs RankingEngine: no unique-account dedup (a Bluesky like is already
  * one-per-account at the protocol level) and like/repost deletes are routed via
- * a bounded index — once that index is full, new engagements are still counted
- * but can't be decremented on unlike, so counts can drift slightly high. For a
- * "top posts" board this is acceptable and self-corrects as posts age out.
+ * a bounded index. Once full, only recent overflow records are remembered for
+ * redelivery and deletes, so older counts can drift slightly high.
  */
 
 interface TrackedPost {
@@ -38,9 +38,9 @@ export interface TrackerOptions {
   promoteThreshold?: number;
   /** How long an un-promoted post is kept before eviction (ms). */
   probationMs?: number;
-  /** Hard cap on tracked posts; lowest-engagement evicted past this. */
+  /** Cap per pool at collection time (promoted and probationary). */
   maxPosts?: number;
-  /** Hard cap on the like/repost delete-routing indexes combined. */
+  /** Hard cap on the main like/repost delete-routing indexes combined. */
   maxIndexEntries?: number;
 }
 
@@ -74,11 +74,15 @@ const DEFAULTS: Required<TrackerOptions> = {
   maxIndexEntries: 8_000_000,
 };
 
+const RECENT_OVERFLOW_LIMIT = 10_000;
+
 export class FirehoseTracker {
+  readonly coverage = new StreamCoverage();
   private readonly posts = new Map<string, TrackedPost>();
   /** like-record-uri -> subject post uri, so a delete can be routed. Bounded. */
   private readonly likeIndex = new Map<string, string>();
   private readonly repostIndex = new Map<string, string>();
+  private readonly recent = { like: new Map<string, string>(), repost: new Map<string, string>() };
   private readonly opts: Required<TrackerOptions>;
 
   constructor(opts: TrackerOptions = {}) {
@@ -111,23 +115,36 @@ export class FirehoseTracker {
     const post = this.posts.get(subjectUri);
     if (!post) return; // orphan: engagement for a post we never saw created (pre-start)
 
+    const index = kind === "like" ? this.likeIndex : this.repostIndex;
+    const recent = this.recent[kind];
+    if (index.has(recordUri) || recent.has(recordUri)) return;
+
     if (kind === "like") post.likes += delta;
     else post.reposts += delta;
 
     if (!post.promoted && post.likes + post.reposts >= this.opts.promoteThreshold) post.promoted = true;
 
-    // Index for delete routing, while there's budget.
-    const index = kind === "like" ? this.likeIndex : this.repostIndex;
     if (this.likeIndex.size + this.repostIndex.size < this.opts.maxIndexEntries) {
       index.set(recordUri, subjectUri);
+    } else {
+      if (recent.size >= RECENT_OVERFLOW_LIMIT) {
+        // Retire the oldest half in a batch to keep insertion amortized O(1).
+        for (const uri of recent.keys()) {
+          recent.delete(uri);
+          if (recent.size <= RECENT_OVERFLOW_LIMIT / 2) break;
+        }
+      }
+      recent.set(recordUri, subjectUri);
     }
   }
 
   private onDisengage(kind: "like" | "repost", recordUri: string): void {
     const index = kind === "like" ? this.likeIndex : this.repostIndex;
-    const subjectUri = index.get(recordUri);
+    const recent = this.recent[kind];
+    const subjectUri = index.get(recordUri) ?? recent.get(recordUri);
     if (subjectUri === undefined) return; // not indexed (full/evicted) — leave count as-is
     index.delete(recordUri);
+    recent.delete(recordUri);
     const post = this.posts.get(subjectUri);
     if (!post) return;
     if (kind === "like") post.likes = Math.max(0, post.likes - 1);
@@ -156,29 +173,39 @@ export class FirehoseTracker {
 
   /**
    * Evict to stay bounded: drop posts past the month window, un-promoted posts
-   * past probation, then — if still over maxPosts — the lowest-engagement posts.
+   * past probation, then cap each pool separately.
    * Cleans index rows pointing at evicted posts.
    */
   gc(nowMs: number): void {
     const monthCutoff = nowMs - WINDOW_MS.month;
     const probationCutoff = nowMs - this.opts.probationMs;
+    const promoted: [string, TrackedPost][] = [];
+    const probation: [string, TrackedPost][] = [];
 
-    for (const [uri, post] of this.posts) {
+    for (const entry of this.posts) {
+      const [uri, post] = entry;
       const tooOld = post.createdAtMs < monthCutoff;
       const probationExpired = !post.promoted && post.createdAtMs < probationCutoff;
       if (tooOld || probationExpired) this.posts.delete(uri);
+      else if (post.promoted) promoted.push(entry);
+      else probation.push(entry);
     }
 
-    if (this.posts.size > this.opts.maxPosts) {
-      const byScore = [...this.posts.entries()].sort(
+    if (promoted.length > this.opts.maxPosts) {
+      promoted.sort(
         (a, b) => a[1].likes + REPOST_WEIGHT * a[1].reposts - (b[1].likes + REPOST_WEIGHT * b[1].reposts),
       );
-      const toEvict = this.posts.size - this.opts.maxPosts;
-      for (let i = 0; i < toEvict; i++) this.posts.delete(byScore[i]![0]);
+      for (let i = 0; i < promoted.length - this.opts.maxPosts; i++) this.posts.delete(promoted[i]![0]);
+    }
+    if (probation.length > this.opts.maxPosts) {
+      probation.sort((a, b) => a[1].createdAtMs - b[1].createdAtMs);
+      for (let i = 0; i < probation.length - this.opts.maxPosts; i++) this.posts.delete(probation[i]![0]);
     }
 
     this.pruneIndex(this.likeIndex);
     this.pruneIndex(this.repostIndex);
+    this.pruneIndex(this.recent.like);
+    this.pruneIndex(this.recent.repost);
   }
 
   private pruneIndex(index: Map<string, string>): void {
@@ -205,8 +232,7 @@ export class FirehoseTracker {
     return this.posts.size;
   }
 
-  /** Oldest tracked post time (ms), or null if empty. Used to gauge how far back
-   *  the stream's coverage reaches, so a window only serves once it's deep enough. */
+  /** Oldest tracked post time (ms), or null if empty. */
   oldestPostMs(): number | null {
     let oldest: number | null = null;
     for (const post of this.posts.values()) {

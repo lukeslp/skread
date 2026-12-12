@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import { translate } from "../jetstream/translate";
 import type { RankerEvent } from "../ranker/events";
+import { STALL_THRESHOLD_MS } from "./coverage";
 
 /**
  * Jetstream WebSocket subscriber: streams post/like/repost commits, translates
@@ -18,8 +19,6 @@ const JETSTREAM_DEFAULT =
 
 const RECONNECT_DELAY_MS = 5_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
-/** Jetstream is constant-traffic; an OPEN socket silent this long is dead. */
-const STALL_THRESHOLD_MS = 60_000;
 
 export interface SubscriberOptions {
   url?: string;
@@ -59,31 +58,42 @@ export class JetstreamSubscriber {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.reconnectTimer = null;
     this.watchdogTimer = null;
-    if (this.ws) {
+    this.disconnect();
+  }
+
+  private disconnect(): void {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
       try {
-        this.ws.close();
+        ws.close();
       } catch {
         /* already closing */
       }
-      this.ws = null;
     }
   }
 
   private connect(): void {
-    if (!this.running) return;
+    if (!this.running || this.ws || this.reconnectTimer) return;
     try {
       const ws = new WebSocket(this.url);
       this.ws = ws;
       ws.on("open", () => {
+        if (this.ws !== ws) return;
         this.connects++;
         // Start the silence clock from connection-open so a fresh socket isn't
         // judged stalled by the previous connection's last frame time.
         this.lastMessageMs = Date.now();
         console.log(`[jetstream] connected (#${this.connects})`);
       });
-      ws.on("message", (data: WebSocket.RawData) => this.handleMessage(data));
-      ws.on("error", (err: Error) => console.error("[jetstream] error:", err.message));
+      ws.on("message", (data: WebSocket.RawData) => {
+        if (this.ws === ws) this.handleMessage(data);
+      });
+      ws.on("error", (err: Error) => {
+        if (this.ws === ws) console.error("[jetstream] error:", err.message);
+      });
       ws.on("close", () => {
+        if (this.ws !== ws) return;
         this.ws = null;
         this.scheduleReconnect();
       });
@@ -93,12 +103,12 @@ export class JetstreamSubscriber {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (!this.running || this.reconnectTimer) return;
+  private scheduleReconnect(delayMs = RECONNECT_DELAY_MS): void {
+    if (!this.running || this.ws || this.reconnectTimer) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, RECONNECT_DELAY_MS);
+    }, delayMs);
   }
 
   private handleMessage(data: WebSocket.RawData): void {
@@ -117,18 +127,21 @@ export class JetstreamSubscriber {
     }
   }
 
+  get activeConnection(): number | null {
+    return this.ws?.readyState === WebSocket.OPEN ? this.connects : null;
+  }
+
   /** True when the socket claims OPEN but hasn't delivered a frame in too long.
    *  Pure so the stall rule is unit-testable; jetstream never goes quiet. */
   isStalled(nowMs: number): boolean {
-    const open = !!this.ws && this.ws.readyState === WebSocket.OPEN;
-    return open && this.lastMessageMs > 0 && nowMs - this.lastMessageMs > STALL_THRESHOLD_MS;
+    return this.activeConnection !== null && this.lastMessageMs > 0 && nowMs - this.lastMessageMs > STALL_THRESHOLD_MS;
   }
 
   /** Catch a socket that died without firing 'close' — either not-open with no
    *  reconnect pending, or OPEN-but-silent past the stall threshold. */
   private watchdog(): void {
     if (!this.running) return;
-    const open = !!this.ws && this.ws.readyState === WebSocket.OPEN;
+    const open = this.activeConnection !== null;
     const reconnecting = !!this.reconnectTimer;
     const stalled = this.isStalled(Date.now());
     if ((open && !stalled) || reconnecting) return;
@@ -137,14 +150,7 @@ export class JetstreamSubscriber {
         ? "[jetstream] watchdog: socket OPEN but silent past stall threshold — restarting"
         : "[jetstream] watchdog: socket not open and no reconnect pending — restarting",
     );
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        /* ignore */
-      }
-      this.ws = null;
-    }
-    this.connect();
+    this.disconnect();
+    this.scheduleReconnect(0);
   }
 }

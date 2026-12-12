@@ -1,6 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { JetstreamSubscriber } from "../../src/firehose/subscriber";
+
+const sockets = vi.hoisted(() => [] as WebSocket[]);
+vi.mock("ws", async () => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    default: class extends EventEmitter {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      readyState = 1;
+      constructor() {
+        super();
+        sockets.push(this as unknown as WebSocket);
+      }
+      close() {} // the test delivers the close event later
+    },
+  };
+});
 
 /**
  * The stall rule: jetstream is constant-traffic, so an OPEN socket that has
@@ -9,6 +26,38 @@ import { JetstreamSubscriber } from "../../src/firehose/subscriber";
  */
 
 const NOW = 1_700_000_000_000;
+
+it("ignores late events from the socket replaced by the watchdog", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  const onEvent = vi.fn();
+  const sub = new JetstreamSubscriber({ onEvent });
+  try {
+    sub.start();
+    const first = sockets[0]!;
+    first.emit("open");
+    vi.advanceTimersByTime(90_001);
+    const replacement = sockets[1]!;
+    replacement.emit("open");
+    first.emit("close");
+    first.emit("open");
+    vi.advanceTimersByTime(5_000);
+    expect(sockets).toHaveLength(2);
+    expect(sub.connects).toBe(2);
+    const frame = JSON.stringify({
+      kind: "commit", did: "did:plc:a",
+      commit: { operation: "delete", collection: "app.bsky.feed.post", rkey: "p" },
+    });
+    first.emit("message", frame);
+    expect(onEvent).not.toHaveBeenCalled();
+    replacement.emit("message", frame);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  } finally {
+    sub.stop();
+    sockets.length = 0;
+    vi.useRealTimers();
+  }
+});
 
 function withFakeSocket(sub: JetstreamSubscriber, readyState: number): void {
   // Reach in for the test: the subscriber only consults readyState.

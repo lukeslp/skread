@@ -138,8 +138,22 @@ The tracker is memory-bounded and retains only a subset of posts. Each feed
 keeps up to 100 posts. Search is a throttled fallback and can return incomplete
 results. A firehose window takes over only after at least 10 engaged posts and
 85% coverage of that window, so week and month feeds need sustained uptime or
-restored state. Jetstream reconnects at the live head without replaying gaps.
+a matching coverage file. Jetstream reconnects at the live head without
+replaying gaps.
 Health reports cache freshness, not complete network coverage.
+
+### Firehose recovery
+
+On the service host, `src/firehose/persistence.ts` saves observed intervals
+beside `SKREAD_STATE_PATH` with the suffix `.coverage.json`. A missing or
+mismatched file leaves the v1 counts usable while coverage warms from live
+events. Rolling back the code requires no conversion. Older versions ignore
+the extra file.
+
+Collection retains up to 200,000 recent probationary posts separately from
+200,000 promoted posts. When the main index fills, the tracker remembers up
+to 10,000 additional records per engagement type. Older overflow records can
+lose duplicate and delete tracking.
 
 ## License
 

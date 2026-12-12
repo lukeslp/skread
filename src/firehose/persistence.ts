@@ -9,9 +9,16 @@ import type { FirehoseTracker, TrackerSnapshot } from "./tracker";
 
 export async function saveState(tracker: FirehoseTracker, path: string, nowMs: number): Promise<void> {
   const snap = tracker.serialize(nowMs);
+  // Capture both before yielding. A mismatched pair restores counts only.
+  const coverage = tracker.coverage.serialize(nowMs);
   await mkdir(dirname(path), { recursive: true });
+  await atomicWrite(path, JSON.stringify(snap));
+  await atomicWrite(`${path}.coverage.json`, coverage);
+}
+
+async function atomicWrite(path: string, data: string): Promise<void> {
   const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(snap), "utf8");
+  await writeFile(tmp, data, "utf8");
   await rename(tmp, path); // atomic on POSIX
 }
 
@@ -30,5 +37,13 @@ export async function loadState(tracker: FirehoseTracker, path: string, nowMs: n
     return 0; // corrupt — start fresh
   }
   tracker.load(snap, nowMs);
+  if (snap.v === 1) {
+    try {
+      const rawCoverage = await readFile(`${path}.coverage.json`, "utf8");
+      tracker.coverage.restore(rawCoverage, snap.savedAtMs, nowMs);
+    } catch {
+      // Legacy snapshots and missing/corrupt coverage must warm from live events.
+    }
+  }
   return tracker.size;
 }
