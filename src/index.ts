@@ -1,17 +1,16 @@
 import { RankCache } from "./feed/cache";
-import { refreshCache } from "./feed/refresh";
+import { refreshCache, snapshotToCache } from "./feed/refresh";
 import { createServer } from "./server";
 import { gatherCandidates } from "./bsky/client";
 import { FirehoseTracker } from "./firehose/tracker";
 import { JetstreamSubscriber } from "./firehose/subscriber";
 import { loadState, saveState } from "./firehose/persistence";
 import { exportDataset } from "./firehose/dataset";
-import { WINDOWS, WINDOW_MS, type Window } from "./ranker/types";
+import type { Window } from "./ranker/types";
 import {
   PORT, REFRESH_INTERVAL_MS, SERVICE_DID,
-  FIREHOSE_ENABLED, STATE_PATH, DATASET_DIR, TOP_K,
+  FIREHOSE_ENABLED, STATE_PATH, DATASET_DIR,
   SNAPSHOT_INTERVAL_MS, PERSIST_INTERVAL_MS, GC_INTERVAL_MS, DATASET_INTERVAL_MS,
-  MIN_FIREHOSE_POSTS, FIREHOSE_COVERAGE,
 } from "./feed/config";
 
 const cache = new RankCache();
@@ -34,34 +33,19 @@ async function searchRefresh() {
   }
 }
 
-/**
- * Push the firehose tracker's rankings into the served cache, per window. A
- * window only takes over from the search seed once it has enough engaged posts.
- * No server-side label gate here (jetstream commits carry no moderation labels);
- * the consuming AppView applies per-viewer moderation when it hydrates the
- * skeleton, which is the real protection either way.
- */
-function snapshotToCache() {
-  const now = Date.now();
-  const oldest = tracker.oldestPostMs();
-  for (const window of WINDOWS) {
-    if (tracker.windowSize(window, now) < MIN_FIREHOSE_POSTS) continue; // too few engaged posts
-    // Only take over once the stream covers enough of the window's span; until
-    // then the search seed (which genuinely spans it) keeps serving.
-    const coverageMs = oldest === null ? 0 : now - oldest;
-    if (coverageMs < WINDOW_MS[window] * FIREHOSE_COVERAGE) continue;
-    cache.set(window, tracker.topK(window, TOP_K, now), now);
-  }
-}
-
 async function startFirehose() {
   const restored = await loadState(tracker, STATE_PATH, Date.now());
   console.log(`[firehose] restored ${restored} posts from ${STATE_PATH}`);
 
-  const sub = new JetstreamSubscriber({ onEvent: (e) => tracker.apply(e) });
+  const sub = new JetstreamSubscriber({
+    onEvent: (e) => {
+      tracker.apply(e);
+      tracker.coverage.observe(sub.lastMessageMs, sub.connects);
+    },
+  });
   sub.start();
 
-  setInterval(snapshotToCache, SNAPSHOT_INTERVAL_MS);
+  setInterval(() => snapshotToCache(cache, tracker, sub.activeConnection, Date.now()), SNAPSHOT_INTERVAL_MS);
   setInterval(() => tracker.gc(Date.now()), GC_INTERVAL_MS);
   setInterval(() => {
     saveState(tracker, STATE_PATH, Date.now()).catch((err) => console.error("[firehose] persist failed:", err));

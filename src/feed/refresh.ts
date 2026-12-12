@@ -1,7 +1,8 @@
 import type { CandidatePost } from "../ranker/candidates";
 import { rankCandidates } from "../ranker/candidates";
-import { WINDOWS, type Window } from "../ranker/types";
-import { BLOCKED_LABELS, TOP_K } from "./config";
+import { WINDOWS, WINDOW_MS, type Window } from "../ranker/types";
+import type { FirehoseTracker } from "../firehose/tracker";
+import { BLOCKED_LABELS, TOP_K, MIN_FIREHOSE_POSTS, FIREHOSE_COVERAGE } from "./config";
 import type { RankCache } from "./cache";
 
 export interface RefreshResult {
@@ -10,7 +11,7 @@ export interface RefreshResult {
 }
 
 /**
- * Re-rank every window and update the cache. `gather` is per-window so each
+ * Re-rank windows without firehose coverage. `gather` is per-window so each
  * window draws a candidate set scoped to its own time range (searchPosts with
  * sort=top + since=<window>), rather than re-ranking one shallow, recency-biased
  * pool for all four — which made "top of week/month" really "top of the last few
@@ -29,13 +30,15 @@ export async function refreshCache(
   let refreshed = false;
 
   for (const window of WINDOWS) {
+    if (cache.hasFirehose(window)) continue;
     let candidates: CandidatePost[] = [];
     try {
       candidates = await gather(window);
     } catch {
       candidates = [];
     }
-    if (candidates.length === 0) continue; // leave this window's last-known ranking
+    // A firehose snapshot may have taken over while search was in flight.
+    if (candidates.length === 0 || cache.hasFirehose(window)) continue;
 
     const ranked = rankCandidates(candidates, window, now(), {
       limit: TOP_K,
@@ -48,4 +51,25 @@ export async function refreshCache(
   }
 
   return { candidates: seen.size, refreshed };
+}
+
+/**
+ * Push the firehose tracker's rankings into the served cache, per window. A
+ * window only takes over from the search seed once it has enough engaged posts.
+ * No server-side label gate here (jetstream commits carry no moderation labels);
+ * the consuming AppView applies per-viewer moderation when it hydrates the
+ * skeleton, which is the real protection either way.
+ */
+export function snapshotToCache(
+  cache: RankCache,
+  tracker: FirehoseTracker,
+  connection: number | null,
+  nowMs: number,
+): void {
+  for (const window of WINDOWS) {
+    const coverageMs = tracker.coverage.coveredMs(window, nowMs, connection);
+    const eligible = coverageMs >= WINDOW_MS[window] * FIREHOSE_COVERAGE &&
+      tracker.windowSize(window, nowMs) >= MIN_FIREHOSE_POSTS;
+    cache.setFirehose(window, eligible ? tracker.topK(window, TOP_K, nowMs) : null, nowMs);
+  }
 }
